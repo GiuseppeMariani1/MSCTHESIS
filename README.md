@@ -6,11 +6,25 @@
 
 ## Overview
 
-This repository implements and rigorously tests **TopoDCC**, an extension of the Dynamic Conditional Correlation (DCC) framework in which topological features derived from persistent homology drive the DCC shock-sensitivity and persistence parameters (`a_t`, `b_t`), rather than fixing them as constants.
+This repository implements and tests **TopoDCC**, an extension of the Dynamic Conditional Correlation (DCC) framework in which topological features derived from persistent homology drive the DCC shock-sensitivity and persistence parameters (`a_t`, `b_t`), rather than fixing them as constants.
 
-The core idea, motivated by Gidea & Katz (2018), is that the geometric structure of the multivariate return point cloud carries information about market regime changes that is not explained by volatility, autocorrelation, or realized correlation alone. Unlike prior work that uses topology as an external, descriptive feature (a crash-detection index, an MST-based diagnostic), this project treats it as an **endogenous state variable** inside the model's own recursion.
+The core idea, motivated by Gidea & Katz (2018), is that the geometric structure of the multivariate return point cloud carries information about market regime changes that is not explained by volatility, autocorrelation, or realised correlation alone. Unlike prior work that uses topology as an external, descriptive feature (a crash-detection index, an MST-based diagnostic), this project treats it as an **endogenous state variable** inside the model's own recursion.
 
-**Headline finding:** across every configuration tested — linear encoder, 8+ rolling window sizes (21–400 days), levels and rate-of-change (velocity) features, regularized and unregularized fits, standard and crisis-restricted out-of-sample splits — TopoDCC does not forecast correlation dynamics better than a two-parameter baseline DCC model out-of-sample. The in-sample improvement reported early in this project (+420 log-likelihood nats) reflects overfitting, confirmed directly via a proper train/test split. This is a rigorously evidenced negative result; see `RESULTS.md` for the full chronology and every test performed.
+**Headline finding:** across every configuration tested (linear encoder, rolling windows from 21 to 400 days, level and rate-of-change features, regularised and unregularised fits, standard and crisis-restricted out-of-sample splits), TopoDCC does not forecast correlation dynamics better than a two-parameter baseline DCC out-of-sample. The in-sample improvement (+420 log-likelihood nats) reflects overfitting, confirmed directly by a chronological train/test split. This is a rigorously evidenced negative result; `RESULTS.md` records every test performed.
+
+---
+
+## Quick start
+
+```bash
+pip install -r requirements.txt
+pip install -e .
+python run_pipeline.py            # full pipeline, about 10 minutes on a desktop GPU
+```
+
+`python run_pipeline.py --list` shows the stages; `python run_pipeline.py 8 11-12` reruns selected ones. Every script runs from the repository root as a module (`python -m src.models.dcc_topo`).
+
+The price snapshot used in the thesis (`data/processed/prices.parquet`, 2006-02 to 2025-12) is tracked, so results do not depend on a fresh download. `python -m src.data.loader` re-downloads prices, which will change the sample.
 
 ---
 
@@ -19,151 +33,109 @@ The core idea, motivated by Gidea & Katz (2018), is that the geometric structure
 ### Pipeline
 
 ```
-Raw Prices
-    └── Log Returns  (src/data/loader.py)
-        └── GARCH(1,1) Residuals + Volatility  (src/volatility/garch.py)
-            └── TDA Pipeline  (src/topology/tda_pipeline.py)
-                │   - Delay embedding (embed_dim=5)
+Raw prices
+    └── Log returns  (src/data/loader.py)
+        └── GARCH(1,1) residuals and volatility  (src/volatility/garch.py)
+            └── TDA pipeline  (src/topology/tda_pipeline.py)
+                │   - delay embedding (embed_dim=5)
                 │   - PCA reduction (pca_dim=10)
                 │   - Vietoris-Rips persistence via Ripser
-                │   - Persistence landscapes on fixed global grid
-                └── L² Norm Features  (src/topology/lp_norm_features.py)
+                │   - persistence landscapes on a fixed global grid
+                └── L² norm features  (src/topology/lp_norm_features.py)
                     │   - 9 features: betti_1, entropy_h0/h1, max/total
-                    │     persistence, wasserstein, 3 landscape-level norms
-                    ├── Velocity Features  (src/topology/velocity_features.py)
-                    │   - Δφ_t = φ_t - φ_{t-k}: rate-of-change, not level
-                    ├── TopoDCC  (src/models/dcc_topo.py, dcc_topo_reg.py)
+                    │     persistence, Wasserstein, 3 landscape-level norms
+                    ├── Velocity features  (src/topology/velocity_features.py)
                     ├── Baseline DCC  (src/models/dcc_baseline.py)
-                    ├── aDCC  (src/models/dcc_adcc.py)  -- asymmetric benchmark
-                    ├── Permutation Test  (src/models/permutation_test.py)
-                    ├── Out-of-Sample Evaluation  (src/evaluation/oos_evaluation.py)
-                    │   - train/test split, forward recursion, DM tests,
-                    │     crisis-subperiod tests
-                    └── Portfolio Application  (src/portfolio/)
-                        - covariance.py, weights.py, backtest.py
+                    ├── aDCC, asymmetric benchmark  (src/models/dcc_adcc.py)
+                    ├── TopoDCC  (src/models/dcc_topo.py, dcc_topo_reg.py)
+                    ├── Permutation tests  (src/models/permutation_test.py)
+                    ├── Out-of-sample evaluation  (src/evaluation/oos_evaluation.py)
+                    └── Portfolio application  (src/portfolio/)
 ```
 
-### Key Design Choices
+### Key design choices
 
-- **Assets:** SPY, EEM, GLD, TLT, DBC — chosen for cross-asset geometric diversity (equity, EM, gold, rates, commodities). Sample: 2006-02 to 2025-12 (DBC's Feb 2006 inception is the binding start-date constraint).
+- **Assets:** SPY, EEM, GLD, TLT and DBC, chosen for cross-asset geometric diversity (equity, emerging markets, gold, rates, commodities). Sample: 2006-02 to 2025-12; DBC's February 2006 inception is the binding start date.
 - **Homology degree:** H1 only (loop structure), following Gidea & Katz (2018).
-- **TopoDCC parameterization:** `a_t = σ(w_a·φ_t + bias_a)`, `b_t = σ(w_b·φ_t + bias_b)`, a single linear layer — deliberately kept simple; an MLP encoder was considered and rejected (see `RESULTS.md`, July 2026) since added capacity would worsen the exact overfitting risk under investigation.
-- **Regularization:** Ridge (L2) penalty on `w_a`/`w_b`, fit via Adam with early stopping.
-- **aDCC baseline:** Cappiello-Engle-Sheppard (2006) asymmetric extension — the harder benchmark. Result: underperforms vanilla DCC on this dataset (LR=-18.73, p=1.0).
-- **Diebold-Mariano test:** HAC/Newey-West variance (Bartlett kernel), Harvey-Leybourne-Newbold small-sample correction. Three losses: QLIKE (primary), Frobenius (robustness), portfolio squared-return (economic).
-- **Out-of-sample evaluation:** chronological train/test split (80/20 by default, or an explicit `--split-date`), features standardized on train statistics only, models fit on train and forward-recursed into the held-out period.
+- **TopoDCC parameterisation:** `a_t = σ(w_a·φ_t + bias_a)`, `b_t = σ(w_b·φ_t + bias_b)`, a single linear layer kept deliberately simple; an MLP encoder was considered and rejected (`RESULTS.md`, July 2026), since added capacity would worsen the overfitting risk under investigation.
+- **Estimation:** the DCC recursion `Q_t = b_t Q_{t-1} + u_t` is evaluated as a chunked linear scan (`src/models/dcc_scan.py`) with a Cholesky likelihood, fitted with Adam and early stopping (patience 30). This reproduces the original sequential loop to float32 precision and is what makes 500-run permutation tests take seconds rather than hours.
+- **Regularisation:** ridge (L2) penalty on `w_a` and `w_b`; λ chosen by held-out log-likelihood over a grid capped at 4,000.
+- **aDCC benchmark:** the Cappiello, Engle & Sheppard (2006) asymmetric extension, supposedly the harder benchmark. It underperforms vanilla DCC on this dataset (LR = -18.73, p = 1.0).
+- **Diebold-Mariano test:** HAC (Newey-West, Bartlett kernel) variance with the Harvey, Leybourne & Newbold small-sample correction. Three losses: QLIKE (primary), Frobenius (robustness) and portfolio squared return (economic).
+- **Out-of-sample evaluation:** chronological 80/20 train/test split (or an explicit `--split-date`), features standardised on training statistics only, models fitted on the training set and forward-recursed into the held-out period.
 
-### Windows and features actually tested
+### Windows and features tested
 
 | Feature set | Windows tested |
 |---|---|
 | `lpnorm` (9 features, levels) | 21, 50, 60, 75, 100, 150, 200, 250, 300, 400 |
-| `landscape` (27 features, levels) | 100, 150, 200, 300, 400 |
-| `landscape` + PCA-5/PCA-10 | 100, 150, 200, 300, 400 |
-| `lpnorm_speed` (9 features, Δφ_t, k=5) | 50, 60, 75, 250 |
+| `landscape` (levels) | 100, 150, 200, 250, 300, 400 |
+| `landscape` + PCA-5 / PCA-10 | 100, 150, 200, 250, 300, 400 |
+| `lpnorm_speed` (9 features, Δφ_t, k = 5) | 50, 60, 75, 250 |
 | `lpnorm_levels_speed` (18 features) | 60, 250 |
 
-None beat baseline DCC out-of-sample on QLIKE with a robust, replicated result. See `RESULTS.md` for every number, including the mid-project bug (window overrides silently not propagating to the derived `lpnorm` feature file) that initially produced a false "confirmation" at windows 60/75 — caught, fixed, and re-run before being trusted.
+The 24 runs at windows 100 to 400 for `lpnorm`, `landscape` and its PCA variants are reproduced by `python -m scripts.robustness_sweep` (stage 13); results are in `data/processed/oos_sweep/`. None beats baseline DCC out-of-sample on QLIKE with a robust, replicated result. `RESULTS.md` documents every number, including a mid-project bug (window overrides not propagating to the derived `lpnorm` feature file) that briefly produced a false confirmation at windows 60 and 75 before it was caught, fixed and rerun.
 
 ### Crisis-subperiod testing
 
-Motivated by Souto (2023, *Topological Tail Dependence*), which finds persistent-homology forecasting gains concentrated in a held-out COVID subsample for flexible/neural models (but weaker-to-absent for linear ones). Replicated the design (`--split-date 2019-12-31` places COVID and the 2022 rate-hike period inside the test set; `--window 21` matches Souto's window). No crisis-concentrated advantage was found for TopoDCC's linear specification — consistent with Souto's own finding that linear models don't reliably show this effect.
+Motivated by Souto (2023), who finds persistent-homology forecasting gains concentrated in a held-out COVID subsample for flexible neural models but weak or absent for linear ones. The design is replicated with `--split-date 2019-12-31` (placing COVID and the 2022 rate hikes in the test set) and `--window 21` (Souto's window). No crisis-concentrated advantage appears for TopoDCC's linear specification, consistent with Souto's own linear results.
 
 ---
 
-## Repository Structure
+## Repository structure
 
 ```
 MSCTHESIS/
-├── config/
-│   └── config.yaml                    # all parameters in one place
-├── data/
-│   ├── raw/                           # gitignored
-│   └── processed/                     # tracked (force-added; see .gitignore)
+├── run_pipeline.py                    # runs every stage in order
+├── config/config.yaml                 # all parameters in one place
 ├── src/
-│   ├── data/
-│   │   └── loader.py                  # prices, log returns, aligned data helpers
-│   ├── volatility/
-│   │   └── garch.py                   # GARCH(1,1) -> z_t (residuals) + sigma_t
+│   ├── data/loader.py                 # prices, log returns, config loading
+│   ├── volatility/garch.py            # GARCH(1,1) -> residuals z_t and sigma_t
 │   ├── topology/
-│   │   ├── tda_pipeline.py            # persistence landscapes, --window override
+│   │   ├── tda_pipeline.py            # persistence landscapes (cached diagrams), --window override
 │   │   ├── lp_norm_features.py        # L² norm reduction -> 9 features
 │   │   └── velocity_features.py       # Δφ_t rate-of-change features
 │   ├── models/
+│   │   ├── dcc_scan.py                # shared chunked scan, likelihood, early stopping
 │   │   ├── dcc_baseline.py            # constant-parameter DCC
-│   │   ├── dcc_adcc.py                # asymmetric DCC (harder benchmark)
-│   │   ├── dcc_topo.py                # TopoDCC model class + recursion
-│   │   ├── dcc_topo_reg.py            # TopoDCC with L1/L2 regularization
-│   │   └── permutation_test.py        # 500-run feature-shuffle significance test
-│   ├── portfolio/
-│   │   ├── covariance.py              # H_t = D_t R_t D_t reconstruction
-│   │   ├── weights.py                 # minimum-variance portfolio weights
-│   │   └── backtest.py                # 3-way backtest vs equal-weight
-│   └── evaluation/
-│       ├── diebold_mariano.py         # DM test, HAC variance, QLIKE/Frobenius
-│       ├── oos_evaluation.py          # full OOS pipeline + crisis subperiod tests
-│       └── stats_tests.py             # stationarity, crisis-window diagnostics
-├── overnight_run.py                   # batch runner: all feature x window combos
-├── RESULTS.md                         # full chronological result log (see below)
+│   │   ├── dcc_adcc.py                # asymmetric DCC
+│   │   ├── dcc_topo.py                # TopoDCC
+│   │   ├── dcc_topo_reg.py            # TopoDCC with ridge penalty and λ search
+│   │   └── permutation_test.py        # 500-run feature-shuffle test (--reg, --fresh)
+│   ├── evaluation/
+│   │   ├── diebold_mariano.py         # DM test, HAC variance, QLIKE/Frobenius
+│   │   ├── oos_evaluation.py          # OOS pipeline and crisis-subperiod tests
+│   │   └── stats_tests.py             # stationarity and crisis-window diagnostics
+│   └── portfolio/                     # covariance reconstruction, min-variance weights, backtest
+├── scripts/
+│   ├── make_figures.py                # all thesis figures from saved results -> figures/
+│   └── robustness_sweep.py            # 6 windows x 4 feature sets, out-of-sample
+├── data/processed/                    # final results, sweep results and the price snapshot;
+│                                      # intermediates are rebuilt by the pipeline (see .gitignore)
+├── RESULTS.md                         # full chronological result log
 └── README.md
 ```
 
 ---
 
-## Reproducing Results
+## Other analyses
+
+These are not part of the default pipeline and can be run individually:
 
 ```bash
-# 1. Install dependencies
-pip install numpy pandas torch ripser persim arch statsmodels scikit-learn matplotlib joblib yfinance pyarrow
-
-# 2. Download data
-python -m src.data.loader
-
-# 3. GARCH filtering (produces z_t and sigma_t)
-python -m src.volatility.garch
-
-# 4. TDA pipeline (default window=250; add --window N to override)
-python -m src.topology.tda_pipeline
-
-# 5. L² norm reduction
-python -m src.topology.lp_norm_features
-
-# 6. (Optional) velocity/speed features
 python -m src.topology.velocity_features --source lpnorm --mode speed --k 5
-
-# 7. Fit models
-python -m src.models.dcc_baseline
-python -m src.models.dcc_adcc
-python -m src.models.dcc_topo_reg          # regularized TopoDCC + lambda grid
-
-# 8. Significance testing (500 permutations, GPU-batched)
-python -m src.models.permutation_test
-python -m src.models.permutation_test --reg
-
-# 9. Out-of-sample evaluation (the main result)
-python -m src.evaluation.oos_evaluation --features lpnorm --window 250
 python -m src.evaluation.oos_evaluation --features lpnorm_speed --window 60
 python -m src.evaluation.oos_evaluation --features lpnorm --window 21 --split-date 2019-12-31
-
-# 10. Portfolio application
 python -m src.portfolio.backtest --variant both
-
-# 11. Diagnostics
-python -m src.evaluation.stats_tests
 ```
 
-For a full window x feature sweep in one run: `python overnight_run.py`.
+The original code submitted with the thesis is preserved on the `legacy` branch.
 
 ---
 
 ## Dependencies
 
-- Python 3.14
-- PyTorch (CUDA optional; permutation tests batch on GPU when available, single fits run on CPU by design)
-- Ripser / Persim (TDA)
-- arch (GARCH)
-- statsmodels, scikit-learn, scipy
-- pandas, numpy, matplotlib, joblib, yfinance, pyarrow
+Python 3.14; exact versions are pinned in `requirements.txt`. PyTorch with optional CUDA (permutation tests batch on the GPU when available), Ripser and Persim (TDA), arch (GARCH), statsmodels, scikit-learn, SciPy, pandas, NumPy, Matplotlib, joblib, yfinance and pyarrow.
 
 ---
 

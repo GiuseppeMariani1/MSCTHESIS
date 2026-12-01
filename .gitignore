@@ -10,3 +10,4 @@ data/processed/*
 !data/processed/*_results.npy
 !data/processed/oos_sweep/
 data/processed/oos_sweep/*.log
+!data/processed/log_returns.parquet
