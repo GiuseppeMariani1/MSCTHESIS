@@ -34,6 +34,8 @@ import sys
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
 from src.data.loader import load_config
 from joblib import Parallel, delayed
+import joblib
+import hashlib
 import warnings
 warnings.filterwarnings('ignore')
 
@@ -153,6 +155,12 @@ def build_filtration_grid(all_dgms, n_points=GRID_POINTS, quantile=GRID_QUANTILE
     grid_max = float(np.quantile(max_deaths, quantile)) if max_deaths else 1.0
     return np.linspace(0.0, grid_max, n_points)
 
+def _safe_wasserstein(d_now, d_prev):
+    try:
+        return float(wasserstein(d_now, d_prev)) if len(d_now) and len(d_prev) else 0.0
+    except Exception:
+        return 0.0
+
 # PER-WINDOW COMPUTATION (Phase 1)
 
 def compute_window(s, e, returns_data, dates,
@@ -244,14 +252,18 @@ def run_tda_pipeline(log_returns_df,
         print(f"  Total windows:  {len(slices)}\n")
         print("Phase 1: computing persistence diagrams (parallel computing on all CPU cores)...")
 
-    #  Phase 1: parallel diagram computation 
-    raw_results = Parallel(n_jobs=n_jobs, verbose=5)(
-        delayed(compute_window)(s, e, returns_data, dates,
-                                 embed_dim=embed_dim,
-                                 pca_dim=pca_dim,
-                                 min_persist=min_persist)
-        for s, e in slices
-    )
+    #  Phase 1: persistence diagrams, cached on disk by data + settings
+    key = hashlib.md5(returns_data.tobytes() + repr((window, step, embed_dim, pca_dim, min_persist)).encode()).hexdigest()
+    cache = os.path.join('data', 'processed', 'dgm_cache', key[:16] + '.pkl')
+    if os.path.exists(cache):
+        raw_results = joblib.load(cache)
+    else:
+        raw_results = Parallel(n_jobs=n_jobs, verbose=5)(
+            delayed(compute_window)(s, e, returns_data, dates, embed_dim=embed_dim,
+                                    pca_dim=pca_dim, min_persist=min_persist)
+            for s, e in slices)
+        os.makedirs(os.path.dirname(cache), exist_ok=True)
+        joblib.dump(raw_results, cache)
 
     # Filter valid windows
     valid = [(sf, dh0, dh1, dt)
@@ -266,19 +278,11 @@ def run_tda_pipeline(log_returns_df,
     dgms_h1     = [v[2] for v in valid]
     date_list   = [v[3] for v in valid]
 
-    # Sequential Wasserstein (requires consecutive diagrams)
-    prev_dgm = None
-    for i, dgm_h1 in enumerate(dgms_h1):
-        if prev_dgm is not None and dgm_h1 is not None:
-            if len(dgm_h1) > 0 and len(prev_dgm) > 0:
-                try:
-                    scalar_list[i]['wasserstein'] = float(
-                        wasserstein(dgm_h1, prev_dgm)
-                    )
-                except Exception:
-                    pass
-        if dgm_h1 is not None:
-            prev_dgm = dgm_h1
+    # Wasserstein between consecutive H1 diagrams: independent pairs, so in parallel.
+    w = Parallel(n_jobs=n_jobs, batch_size=64)(
+        delayed(_safe_wasserstein)(dgms_h1[i], dgms_h1[i - 1]) for i in range(1, len(dgms_h1)))
+    for sf, wi in zip(scalar_list[1:], w):
+        sf['wasserstein'] = wi
 
     #  Phase 2: build global grid, compute landscapes 
     if verbose:
@@ -293,25 +297,13 @@ def run_tda_pipeline(log_returns_df,
               f"{grid_quantile:.0%} quantile of max-death values)")
         print(f"\nPhase 2: Computing landscapes on fixed grid...")
 
-    feature_list = []
-    for i, (sf, dh0, dh1) in enumerate(zip(scalar_list, dgms_h0, dgms_h1)):
-        row = dict(sf)  # copy scalar features
-
-        # H0 landscapes
-        lh0 = compute_persistence_landscape(dh0, grid, n_landscapes)
-        for k in range(n_landscapes):
-            for g in range(grid_points):
-                row[f'lh0_k{k}_g{g}'] = float(lh0[k, g])
-
-        # H1 landscapes
-        lh1 = compute_persistence_landscape(dh1, grid, n_landscapes)
-        for k in range(n_landscapes):
-            for g in range(grid_points):
-                row[f'lh1_k{k}_g{g}'] = float(lh1[k, g])
-
-        feature_list.append(row)
-
-    tda_df = pd.DataFrame(feature_list, index=pd.DatetimeIndex(date_list))
+    idx = pd.DatetimeIndex(date_list)
+    parts = [pd.DataFrame(scalar_list, index=idx)]
+    for h, dgms in (('lh0', dgms_h0), ('lh1', dgms_h1)):
+        L = np.stack([compute_persistence_landscape(d, grid, n_landscapes) for d in dgms])
+        cols = [f'{h}_k{k}_g{g}' for k in range(n_landscapes) for g in range(grid_points)]
+        parts.append(pd.DataFrame(L.reshape(len(L), -1), index=idx, columns=cols))
+    tda_df = pd.concat(parts, axis=1)
 
     n_scalar    = 6
     n_landscape = 2 * n_landscapes * grid_points

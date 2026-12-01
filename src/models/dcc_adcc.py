@@ -53,17 +53,15 @@ USAGE
 """
 
 import os
-import sys
 
 import numpy as np
 import pandas as pd
 import torch
 import torch.nn as nn
+from src.models.dcc_scan import adcc as adcc_recursion, EarlyStop, compute_Q_bar
 
+MAX_SUM = 0.9998  # same cap as DCC / TopoDCC
 
-def compute_Q_bar(z_t):
-    T = z_t.shape[0]
-    return (z_t.T @ z_t) / T
 
 
 def compute_N_bar(z_t):
@@ -97,131 +95,36 @@ def compute_delta(Q_bar, N_bar):
     return delta
 
 
-@torch.jit.script
-def adcc_recursion(z_t, a, b, g, Q_bar, N_bar):
-    """
-    aDCC recursion. Returns (R_seq, ll).
-
-    JIT-scripted for the same reason the TopoDCC recursion is: this is a
-    Python-level loop over T timesteps and it dominates fit time.
-    """
-    T, N = z_t.shape
-    n_t = z_t * (z_t < 0).to(z_t.dtype)
-
-    intercept = Q_bar - a * Q_bar - b * Q_bar - g * N_bar
-
-    Q_t = Q_bar.clone()
-    Q_seq = torch.zeros(T, N, N, dtype=z_t.dtype, device=z_t.device)
-    Q_seq[0] = Q_t
-
-    for t in range(1, T):
-        z_outer = torch.outer(z_t[t - 1], z_t[t - 1])
-        n_outer = torch.outer(n_t[t - 1], n_t[t - 1])
-        Q_t = intercept + a * z_outer + g * n_outer + b * Q_t
-        Q_seq[t] = Q_t
-
-    diag_Q = torch.sqrt(torch.diagonal(Q_seq, dim1=1, dim2=2))
-    R_seq = Q_seq / torch.einsum('ti,tj->tij', diag_Q, diag_Q)
-
-    sign, log_det = torch.linalg.slogdet(R_seq)
-    R_inv = torch.linalg.inv(R_seq)
-    mahal = torch.sum(z_t * (R_inv @ z_t.unsqueeze(-1)).squeeze(-1), dim=1)
-    ll = -0.5 * (log_det.sum() + mahal.sum())
-
-    return R_seq, ll
-
-
-def fit_dcc_adcc(garch_residuals_df, n_iter=500, lr=0.01,
-                 patience=30, min_delta=1e-4, verbose=True):
-    """
-    Fit aDCC by maximum likelihood (Adam, same optimizer/settings as the
-    other models in this pipeline so the comparison isn't confounded by
-    optimizer differences).
-
-    Early stopping mirrors fit_dcc_topo_reg: stop once loss hasn't improved
-    by min_delta for `patience` iterations, and restore the best weights
-    rather than the last ones.
-
-    Returns: (a, b, g, R_seq, ll_history, delta)
-    """
+def fit_dcc_adcc(garch_residuals_df, n_iter=500, lr=0.01, patience=30, min_delta=1e-4, verbose=True):
+    """Returns (a, b, g, R_seq, ll_history, delta). a + b + delta*g < MAX_SUM by construction."""
     z_t = torch.tensor(garch_residuals_df.values, dtype=torch.float32)
-    T, N = z_t.shape
-
-    Q_bar = compute_Q_bar(z_t)
-    N_bar = compute_N_bar(z_t)
+    Q_bar, N_bar = compute_Q_bar(z_t), compute_N_bar(z_t)
     delta = compute_delta(Q_bar, N_bar)
-
-    max_sum = 0.9998  # matches dcc_baseline.py / TopoDCC for comparability
-
-    # See module docstring for the reparameterization rationale.
-    total_raw   = nn.Parameter(torch.tensor(4.0,  dtype=torch.float32))
-    split_a_raw = nn.Parameter(torch.tensor(-3.5, dtype=torch.float32))
-    split_g_raw = nn.Parameter(torch.tensor(-2.0, dtype=torch.float32))
-
-    optimizer = torch.optim.Adam([total_raw, split_a_raw, split_g_raw], lr=lr)
-    ll_history = []
-
-    best_loss = float('inf')
-    best_state = None
-    n_bad = 0
+    raw = [nn.Parameter(torch.tensor(v)) for v in (4.0, -3.5, -2.0)]  # total, split_a, split_g
 
     def unpack():
-        s    = torch.sigmoid(total_raw) * max_sum
-        p_a  = torch.sigmoid(split_a_raw)
-        p_g  = torch.sigmoid(split_g_raw)
-        a    = s * p_a
-        rest = s * (1 - p_a)
-        g    = rest * p_g / delta
-        b    = rest * (1 - p_g)
-        return a, b, g
+        s, p_a, p_g = torch.sigmoid(raw[0]) * MAX_SUM, torch.sigmoid(raw[1]), torch.sigmoid(raw[2])
+        return s * p_a, s * (1 - p_a) * (1 - p_g), s * (1 - p_a) * p_g / delta  # a, b, g
 
+    opt, stop, ll_history = torch.optim.Adam(raw, lr=lr), EarlyStop(raw, patience, min_delta), []
     for i in range(n_iter):
-        optimizer.zero_grad()
+        opt.zero_grad()
+        _, ll = adcc_recursion(z_t, *unpack(), Q_bar, N_bar)
+        (-ll).backward()
+        ll_history.append(ll.item())
+        if stop(-ll):
+            break
+        opt.step()
+
+    stop.restore()
+    with torch.no_grad():
         a, b, g = unpack()
         R_seq, ll = adcc_recursion(z_t, a, b, g, Q_bar, N_bar)
-        loss = -ll
-        loss.backward()
-        optimizer.step()
-        ll_history.append(ll.item())
-
-        if loss.item() < best_loss - min_delta:
-            best_loss = loss.item()
-            best_state = (total_raw.detach().clone(),
-                          split_a_raw.detach().clone(),
-                          split_g_raw.detach().clone())
-            n_bad = 0
-        else:
-            n_bad += 1
-            if n_bad >= patience:
-                if verbose:
-                    print(f"  Early stop at iter {i} (no improvement for {patience} iters)")
-                break
-
-        if verbose and (i % 50 == 0):
-            print(f"  Iter {i:4d} | a={a.item():.6f} | b={b.item():.6f} | "
-                  f"g={g.item():.6f} | a+b+delta*g={(a+b+delta*g).item():.6f} | "
-                  f"ll={ll.item():.2f}")
-
-    # Restore best weights before producing final outputs
-    if best_state is not None:
-        with torch.no_grad():
-            total_raw.copy_(best_state[0])
-            split_a_raw.copy_(best_state[1])
-            split_g_raw.copy_(best_state[2])
-
-    with torch.no_grad():
-        a_final, b_final, g_final = unpack()
-        R_seq, ll_final = adcc_recursion(z_t, a_final, b_final, g_final, Q_bar, N_bar)
-
+    ll_history.append(ll.item())
     if verbose:
-        print(f"\n  Final: a={a_final.item():.6f}  b={b_final.item():.6f}  "
-              f"g={g_final.item():.6f}")
-        print(f"  Stationarity: a+b+delta*g = {(a_final+b_final+delta*g_final).item():.6f} "
-              f"(delta={delta.item():.4f})")
-        print(f"  ll = {ll_final.item():.2f}")
-
-    return (a_final.item(), b_final.item(), g_final.item(),
-            R_seq.detach().numpy(), ll_history, delta.item())
+        print(f"  Stopped after {i + 1} iters | a={a.item():.6f} b={b.item():.6f} g={g.item():.6f} "
+              f"| a+b+delta*g={(a + b + delta * g).item():.6f} | ll={ll.item():.2f}")
+    return a.item(), b.item(), g.item(), R_seq.numpy(), ll_history, delta.item()
 
 
 def lr_test_vs_baseline(ll_adcc, ll_baseline):
@@ -238,7 +141,6 @@ def lr_test_vs_baseline(ll_adcc, ll_baseline):
 
 
 if __name__ == "__main__":
-    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
     from src.data.loader import load_config
 
     config = load_config()

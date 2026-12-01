@@ -1,14 +1,13 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """
 stats_tests.py — diagnostic battery for thesis defence.
 
 Tests stacked here:
   1. ADF stationarity on lh1_k*_norm series
   2. a_t / b_t summary stats and crisis period behaviour
-  (add more below as needed)
 
 Usage:
-  python src/evaluation/stats_tests.py
+  python -m src.evaluation.stats_tests
 """
 
 import os
@@ -80,7 +79,6 @@ for label, (start, end) in crisis_windows.items():
     b_crisis = b_series[mask].mean()
     print(f"  {label:<35} {a_crisis:>10.4f} {b_crisis:>10.4f} {a_crisis+b_crisis:>10.4f}")
 
-# ── ADD MORE TESTS BELOW ──────────────────────────────────────────────────────
 
 print()
 print("Done.")

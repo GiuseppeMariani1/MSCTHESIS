@@ -39,6 +39,7 @@ import pandas as pd
 
 
 from src.models.dcc_topo import TopoDCC, dcc_topo_recursion, compute_Q_bar, fit_dcc_topo_batched, dcc_topo_recursion_batched
+from src.models.dcc_scan import EarlyStop
 
 
 # REGULARISED TRAINING
@@ -52,6 +53,7 @@ def fit_dcc_topo_reg(z_train, X_train, Q_bar,
                      min_delta=1e-4,
                      device=None,
                      init_state=None,
+                     seed=0,
                      verbose=False):
     """
     Fit TopoDCC with elastic-net regularisation on training data.
@@ -80,50 +82,28 @@ def fit_dcc_topo_reg(z_train, X_train, Q_bar,
     Q_bar   = Q_bar.to(device)
 
     n_features = X_train.shape[1]
+    torch.manual_seed(seed)
     model      = TopoDCC(n_features).to(device)
     if init_state is not None:
         model.load_state_dict({k: v.to(device) for k, v in init_state.items()})
-    optimizer  = torch.optim.Adam(model.parameters(), lr=lr)
-    ll_history = []
-
-    best_loss  = float('inf')
-    best_state = None
-    stall      = 0
-
+    opt, stop, ll_history = torch.optim.Adam(model.parameters(), lr=lr), EarlyStop(model.parameters(), patience, min_delta), []
     for i in range(n_iter):
-        optimizer.zero_grad()
+        opt.zero_grad()
         a_seq, b_seq = model(X_train)
-        _, ll        = dcc_topo_recursion(z_train, a_seq, b_seq, Q_bar)
-
-        l2_pen = model.w_a.pow(2).sum() + model.w_b.pow(2).sum()
-        l1_pen = model.w_a.abs().sum()  + model.w_b.abs().sum()
-        loss   = -ll + lambda_l2 * l2_pen + lambda_l1 * l1_pen
-
+        _, ll = dcc_topo_recursion(z_train, a_seq, b_seq, Q_bar)
+        loss = -ll + lambda_l2 * (model.w_a.pow(2).sum() + model.w_b.pow(2).sum()) \
+                   + lambda_l1 * (model.w_a.abs().sum() + model.w_b.abs().sum())
         loss.backward()
-        optimizer.step()
         ll_history.append(ll.item())
-
-        loss_val = loss.item()
-        if loss_val < best_loss - min_delta:
-            best_loss  = loss_val
-            best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
-            stall = 0
-        else:
-            stall += 1
-
-        if verbose and (i % 100 == 0 or i == n_iter - 1):
-            a_seq_d, b_seq_d = a_seq.detach(), b_seq.detach()
-            print(f"  iter {i:4d} | ll={ll.item():.2f} | "
-                  f"a={a_seq_d.mean():.4f}±{a_seq_d.std():.4f} | "
-                  f"b={b_seq_d.mean():.4f}±{b_seq_d.std():.4f}")
-
-        if stall >= patience:
+        if verbose and i % 100 == 0:
+            print(f"  iter {i:4d} | ll={ll.item():.2f} | a={a_seq.mean():.4f}±{a_seq.std():.4f} | "
+                  f"b={b_seq.mean():.4f}±{b_seq.std():.4f}")
+        if stop(loss):
             if verbose:
-                print(f"  early stop at iter {i} (no improvement for {patience} iters)")
+                print(f"  early stop at iter {i}")
             break
-
-    if best_state is not None:
-        model.load_state_dict(best_state)
+        opt.step()
+    stop.restore()
 
     # Single forward pass under final weights reused by callers instead
     # of being recomputed.
@@ -286,7 +266,7 @@ def _lambda_search_gpu(z_t, X_train, X_t, Q_bar, train_size, lambda_grid,
             '|w|_2':       round(float(w_norm[i]), 4),
             'a_std':       round(float(a_std[i]), 4),
             'b_std':       round(float(b_std[i]), 4),
-            'n_iters_run': n_iter,  # batched path runs the full n_iter, no per-item early stop
+            'n_iters_run': len(ll_hist),  # batch stops once every lambda has stopped
         })
         print(f"    lambda_l2={lam:.0e}  ll_train={rows[-1]['ll_train']:.2f}  "
               f"ll_test={rows[-1]['ll_test']:.2f}  |w|={rows[-1]['|w|_2']:.4f}")
