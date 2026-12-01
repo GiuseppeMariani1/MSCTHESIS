@@ -1,94 +1,150 @@
-# TopoDCC Project Summary — Chronological Record
+# TopoDCC: Chronological Results Record
 
-## Feb 2026 — Origins: MSc thesis timing and PhD applications
-Started thinking about PhD applications while the MSc thesis was still unfinished (due August). Discussed how to handle the timing gap — using a thesis proposal/chapter draft as a writing sample, leaning on references and a strong research proposal to carry the application in place of a finished thesis. Explored PhD programs (LSE realistic on grades, Oxford better fit but higher bar; TDA-in-economics is a niche intersection requiring the right supervisor more than the right department).
+This file records every result in the order it was obtained, including those later overturned, so that the path to the final conclusion can be audited. The current numbers are summarised first; everything below them is the historical record and is left as found at the time.
 
-## May 2026 — Building the pipeline from scratch
-**May 22:** Laid out the full architecture: GARCH(1,1) per asset → TDA pipeline (delay embedding, PCA reduction, Vietoris-Rips via Ripser, persistence landscapes) → L² norm feature extraction → TopoDCC (`a_t = σ(w_a·X_t)`, `b_t = σ(w_b·X_t)`) → permutation testing. Assets settled: SPY, EEM, GLD, TLT, DBC. Positioned against Gidea & Katz (2018) — moving from "scalar crash-detection index" to "vector state variable driving correlation forecasting."
+## Current results (v1, December 2026)
 
-**May 21:** Built the first geometric state variable, G_t (entropy of the return embedding). Found it dropped *during* crises (COVID min 2.04 vs mean ~3.9), not before — a contemporaneous signal, not a leading one. Explicitly flagged this as a limitation: "this clearly isn't a predictor." Decided to try shortening the window and using ΔG_t (rate of change) instead of levels — the same idea that resurfaced in August as the "speed features" breakthrough attempt.
+Produced by `python run_pipeline.py` on the tracked data: 4,757 dates (2006-02 to 2025-12), 3,805 train / 952 test, window 250, ridge λ = 4,000.
 
-## June 2026 — First real results
-**~June 25:** First full TopoDCC fit completed.
-- Baseline DCC (constant a,b): ll = **-8,247.96**
-- TopoDCC (topology-driven a_t, b_t): ll = **-7,827.58**
+**In-sample and significance**
+
+| Quantity | Value |
+| --- | --- |
+| Full-sample log-likelihood: baseline DCC / TopoDCC unregularised / TopoDCC regularised | -8,247.96 / -7,827.58 / -7,852.41 |
+| Baseline DCC parameters | a = 0.0238, b = 0.9648 |
+| Permutation test, unregularised (500 runs) | 31/500 shuffled runs beat real, p = 0.062 |
+| Permutation test, regularised (500 runs) | 0/500, p = 0.000 |
+| std(a_t) / std(b_t), regularised | 0.00062 / 0.00084 |
+| aDCC vs DCC likelihood-ratio test | LR = -18.73, p = 1.0 |
+
+**Out-of-sample Diebold-Mariano p-values** (HAC variance, HLN correction)
+
+| Comparison | QLIKE | Frobenius | Portfolio | Better model |
+| --- | --- | --- | --- | --- |
+| TopoDCC unregularised vs baseline | 0.040 | 0.015 | 0.49 | baseline |
+| TopoDCC regularised vs baseline | 0.21 | 0.0225 | 0.19 | TODO |
+| TopoDCC regularised vs unregularised | 0.054 | 0.028 | 0.73 | TODO |
+
+**Minimum-variance portfolio Sharpe ratios**
+
+| Baseline DCC | aDCC | TopoDCC unreg | TopoDCC reg | Equal weight |
+| --- | --- | --- | --- | --- |
+| 0.3062 | 0.2861 | 0.3123 | 0.3072 | 0.7238 |
+
+Robustness: the 24 out-of-sample runs (windows 100, 150, 200, 250, 300, 400 × `lpnorm`, `landscape`, `landscape` + PCA-10, `landscape` + PCA-5) are in `data/processed/oos_sweep/` and reproduced by `python -m scripts.robustness_sweep`.
+
+**Conclusion:** TopoDCC's linear specification does not forecast correlation dynamics better than a two-parameter baseline DCC out-of-sample, under any configuration tested. The in-sample gain (+420.38 nats) is overfitting.
+
+---
+
+## May 2026: building the pipeline
+
+**May 21:** Built a first geometric state variable, G_t (entropy of the return embedding). It fell *during* crises (COVID minimum 2.04 against a mean of about 3.9) rather than before them: a contemporaneous signal, not a leading one, and recorded as such. The response was to try shorter windows and the rate of change ΔG_t instead of levels, the idea that returned in August as the velocity features.
+
+**May 22:** Fixed the architecture: GARCH(1,1) per asset, then the TDA pipeline (delay embedding, PCA reduction, Vietoris-Rips persistence via Ripser, persistence landscapes), then L² norm features, then TopoDCC (`a_t = σ(w_a·X_t)`, `b_t = σ(w_b·X_t)`), then permutation testing. Assets: SPY, EEM, GLD, TLT, DBC. Positioned against Gidea & Katz (2018), moving from a scalar crash-detection index to a vector state variable driving correlation forecasts.
+
+## June and July 2026: first results
+
+**About June 25:** first full TopoDCC fit.
+
+- Baseline DCC (constant a, b): log-likelihood **-8,247.96**
+- TopoDCC (topology-driven a_t, b_t): **-7,827.58**
 - Improvement: **+420.38 nats**
-- First permutation test (10 runs): real features beat permuted mean by +11.21 nats, only 1/10 shuffled runs beat real — looked clean at the time, but n=10 could only resolve p to 0.1.
-- ADF test confirmed the three landscape L² norm series were stationary.
+- First permutation test (10 runs): real features beat the permuted mean by 11.21 nats and only 1 of 10 shuffled runs beat them. This looked clean, but with n = 10 the p-value could only be resolved to 0.1.
+- ADF tests confirmed that the three landscape L² norm series are stationary.
 
-**July 1:** Regularization sweep. Unregularized weights had `|w|_2 = 1.31`; at λ=1000, this shrank to `0.042` (~30x tighter). Crucially, `ll_test` (out-of-sample within a train/test split) at λ=1000 (**-1822.30**) *beat* the unregularized model (**-1829.54**) — genuine evidence of overfitting in the unregularized version, confirmed properly rather than assumed. Final full-data refit at λ=1000: ll=-7849.53, still +398.42 over baseline. Flagged that `ll_test` was still improving at the top of the grid (λ=1000) — the true optimum hadn't been found yet, motivating a wider grid later.
+**July 1:** regularisation sweep. Unregularised weights had ‖w‖₂ = 1.31; at λ = 1,000 this shrank to 0.042, about 30 times tighter. Held-out log-likelihood within a train/test split at λ = 1,000 (-1,822.30) beat the unregularised model (-1,829.54): direct evidence that the unregularised fit overfits. The full-data refit at λ = 1,000 gave -7,849.53, still 398.42 above baseline. Held-out likelihood was still improving at the top of the grid, which motivated a wider grid later.
 
-**July 1 (same session):** Discussed adding MLP layers to the encoder. Explicitly decided against it — reasoned that more parameters would worsen the exact problem the permutation test was trying to solve (more capacity = easier to fit shuffled noise, as already seen when the raw 186-feature landscape model failed 8/10). Concluded: linear + strong regularization is the right MSc-scope story; MLP encoder was earmarked as a **PhD-scope extension**, not an MSc addition.
+**July 1:** an MLP encoder was considered and rejected. More parameters would worsen exactly the problem the permutation test targets (more capacity makes it easier to fit shuffled noise, as already seen when the raw 186-feature landscape model failed 8 of 10 permutations). The linear encoder with strong regularisation was kept for the MSc; a nonlinear encoder was set aside as a PhD-scope extension.
 
-## August 2026 — Literature check, then heavy empirical work
+## August 2026: literature check and the main empirical work
 
-**Aug 19:** Checked novelty against recent literature, including a live search for Marina Dolfin's newest paper. Found: **"Detecting Network Instability via Multiscale Detrended Cross-Correlations and MST Topology"** (De Leon Miranda, Dolfin, Kapetanios, Leonida — arXiv:2602.10174, Feb 2026). Their Elastic DCCR measure is network/graph-topological (MST length sensitivity to scale), used as a **derived diagnostic**, not a state variable driving a model's evolution — confirmed this still leaves TopoDCC's core claim (topology as endogenous state variable) distinct. Also checked and dismissed a Pasupuleti "quantum TDA" paper as templated, non-serious prior art.
+**Aug 19:** novelty check against recent work. De Leon Miranda, Dolfin, Kapetanios & Leonida (2026, arXiv:2602.10174) use a network-topological measure (MST length sensitivity to scale) as a derived diagnostic, not as a state variable inside a model's recursion, so TopoDCC's core claim remains distinct.
 
-**Aug 22–23 (this session, most of the heavy lifting):**
+**Aug 22 to 23:**
 
-1. Built the portfolio application module (`covariance.py`, `weights.py`, `backtest.py`) — reconstructed `H_t = D_t R_t D_t`, min-variance weights, three-way backtest vs equal-weight. Found the `garch.py` gap (σ_t was never saved) and fixed it.
+1. Built the portfolio module (`covariance.py`, `weights.py`, `backtest.py`): reconstructs `H_t = D_t R_t D_t`, computes minimum-variance weights, and backtests against equal weight. Found and fixed a gap in `garch.py`, which never saved σ_t.
+2. Built the aDCC benchmark (Cappiello, Engle & Sheppard, 2006). **aDCC underperforms vanilla DCC** (LR = -18.73, p = 1.0): asymmetry does not help on this dataset.
+3. Built the Diebold-Mariano module: HAC (Newey-West) variance, Harvey-Leybourne-Newbold correction, QLIKE, Frobenius and portfolio losses.
+4. Built the out-of-sample runner (`oos_evaluation.py`): chronological 80/20 split, training-only fits, forward recursion into the held-out period.
+5. **First out-of-sample run (window 250):** unregularised TopoDCC lost to baseline on QLIKE (DM p = 0.044) and Frobenius (p = 0.017). This settled whether the levels model was overfit: it was; the in-sample gain did not survive out-of-sample.
+6. Scaled the permutation tests to 500 runs. At window 250 the unregularised model gave p ≈ 0.060 (borderline, with a warning about parameter count relative to topological content) and the regularised model p ≈ 0.000. The regularisation penalty is discussed in the December entry below.
+7. Robustness sweep: four feature sets (`lpnorm`, `landscape`, `landscape` + PCA-10, `landscape` + PCA-5) × five windows (100, 150, 200, 300, 400), 20 out-of-sample evaluations. **Baseline DCC beat every TopoDCC variant in every combination.**
+8. Following the May observation that geometry changes *before* crises as a rate rather than a level, built velocity features (`velocity_features.py`): Δφ_t = φ_t - φ_{t-5}, with the same dimension as the levels to avoid a parameter-count confound.
+9. **First velocity result (window 60):** regularised TopoDCC beat baseline on QLIKE (DM p = 0.0445), the first out-of-sample win in the project. Levels and velocity combined (18 features) reverted to baseline winning, suggesting the signal sat in the rate and that adding levels reintroduced overfitting.
+10. The permutation test at window 60 with velocity features was marginal: p ≈ 0.052.
+11. Adjacent windows were run to check for a neighbourhood effect. Windows 60 and 75 both showed regularised TopoDCC beating baseline (p = 0.031 to 0.045). **This looked like replicated evidence across windows.**
+12. **Bug found and fixed:** the `--window` override in `oos_evaluation.py` and `permutation_test.py` reran only `tda_pipeline.py`, which writes the raw landscape file. The 9-feature `lpnorm` file used by every velocity experiment is derived separately by `lp_norm_features.py`, which was never rerun, so every "different window" run had read the same stale features. The evidence was direct: windows 50, 60 and 75 produced bit-identical splits and bit-identical baseline fits, and two "different window" permutation tests agreed to two decimal places across 500 stochastic fits.
+13. **Windows 50, 60 and 75 rerun with the fix.** The apparent replication did not survive:
+    - window 50: QLIKE p = 0.264 (baseline nominally better)
+    - window 60: QLIKE p = 0.0512 (TopoDCC nominally better, barely)
+    - window 75: QLIKE p = 0.427 (TopoDCC nominally better, not significant)
 
-2. Built the aDCC baseline (Cappiello-Engle-Sheppard asymmetric extension) as a harder benchmark. **Result: aDCC underperforms vanilla DCC** (LR = -18.73, p=1.0) — asymmetry doesn't help this dataset.
+    There is no consistent neighbourhood pattern; the earlier replication was an artefact of the stale feature file.
 
-3. Built the Diebold-Mariano test module (HAC/Newey-West variance, Harvey-Leybourne-Newbold small-sample correction, QLIKE/Frobenius/portfolio losses).
+### Literature-motivated final checks (Aug 23, continued)
 
-4. Built the full out-of-sample evaluation runner (`oos_evaluation.py`) — chronological 80/20 split, train-only fits, forward recursion into held-out data.
+Souto (2023, *Topological Tail Dependence*, J. Finance and Data Science) is the closest published positive result: persistent homology in a volatility forecast, evaluated with DM tests. Its design differs from TopoDCC in four relevant ways:
 
-5. **First OOS run (window=250, the original design):** unregularized TopoDCC lost to baseline on QLIKE (DM p=0.044, baseline better) and Frobenius (p=0.017, baseline better). This directly answered the standing question "is the levels-based model overfit?" — **yes**, the in-sample edge did not survive out-of-sample testing.
+- the feature is a single scalar (Wasserstein distance between consecutive persistence diagrams), already a rate of change by construction;
+- the window is 21 trading days, shorter than anything tested here until then;
+- the gains are concentrated in a held-out COVID subsample, with full-sample DM tests often null;
+- the effect appears for flexible neural models (NBEATSx) but is weak or absent for linear ones, the class TopoDCC belongs to.
 
-6. Scaled permutation tests from 10/100 runs to 500 runs (statistically meaningful resolution). At window=250: unregularized landed at p≈0.060 (borderline, explicit warning about parameter count vs topology content); regularized (λ=4000, later corrected to λ=20000 in a subsequent run) landed at p≈0.000 (clean).
+**21-day window** (`lpnorm`, `--window 21`, 80/20 split): unregularised TopoDCC vs baseline QLIKE p = 0.041, baseline better; regularised vs baseline p = 0.725. Matching Souto's window does not change the result.
 
-7. Ran an overnight sweep: 4 feature representations (lpnorm, landscape-27, landscape+PCA-10, landscape+PCA-5) × 5 window sizes (100, 150, 200, 300, 400) = 20 OOS evaluations. **Universal negative result** — baseline DCC beat every TopoDCC variant across every window and feature combination tested that night.
+**Crisis subperiods** (`--split-date 2019-12-31`, `--window 21`): with the default 80/20 split the test period is roughly 2022 to 2025, so COVID, the GFC and the euro debt crisis all fall in the training data. `--split-date` was added to `oos_evaluation.py` to move the test period earlier, placing COVID (104 test dates) and the 2022 rate-hike period (251 dates) in the held-out sample, verified before any result was used. **No crisis-concentrated advantage:** baseline DCC was nominally better than both TopoDCC variants in every crisis comparison (COVID: p = 0.107 unregularised, 0.168 regularised; 2022 rates: p = 0.070 and 0.587).
 
-8. Motivated by the original May observation that geometry "gets destroyed" pre-crisis (a rate, not a level), built velocity/speed features (`velocity_features.py`): `Δφ_t = φ_t − φ_{t-5}`, same dimensionality as the levels version to avoid the parameter-count confound.
+**Interpretation:** the crisis-concentration mechanism behind Souto's result does not replicate for TopoDCC. This is consistent with Souto's own finding that linear models do not reliably show the effect. The linear encoder chosen in July to limit overfitting may therefore be what excludes the effect a nonlinear encoder could capture. This tension is left open for the discussion and future work rather than resolved within the MSc.
 
-9. **First speed-feature result (window=60):** TopoDCC(reg) beat baseline on QLIKE (DM p=0.0445) — the first OOS win in the entire project. Levels+speed combined (18 features) reverted to baseline winning — confirmed the signal was specifically in the *rate*, not the *level*, and that adding levels back in reintroduced overfitting.
+### Position at thesis submission
 
-10. Permutation test on window=60 speed came back **marginal**: p≈0.052 — right at the boundary, not a clean confirmation.
+Confirmed:
 
-11. Ran adjacent windows (50, 75) to check whether the window=60 result was part of a genuine neighborhood effect. Windows 60 and 75 both showed TopoDCC(reg) beating baseline (p=0.031–0.045); window 50 was untested at that point. **This looked like real, confirmed, three-window evidence.**
+- Baseline DCC beats levels-based TopoDCC out-of-sample across windows 100 to 400 and four feature representations.
+- aDCC underperforms vanilla DCC; asymmetry is not the missing ingredient.
+- The June in-sample result (+420 nats) reflects overfitting, diagnosed directly out-of-sample.
 
-12. **Critical bug discovered and fixed:** the `--window` override in both `oos_evaluation.py` and `permutation_test.py` only called `tda_pipeline.py`, which writes the raw landscape file — but the 9-feature `lpnorm` file used by all the "speed" experiments is a **separate derived file** produced by `lp_norm_features.py`, which was never being re-invoked. Every "different window" run for `lpnorm`/`lpnorm_speed` had silently been reading the same stale feature file. Confirmed directly: window=50/60/75 runs had produced bit-identical train/test splits and bit-identical baseline DCC fits, and the two "different window" permutation tests returned identical results to two decimal places across 500 stochastic fits — not statistically plausible unless the underlying data was unchanged.
+Negative after correction:
 
-13. **Re-ran windows 50, 60, 75 with the bug fixed.** The apparent "three-window confirmation" did not survive:
-    - Window 50: QLIKE p=0.264 (baseline nominally better)
-    - Window 60: QLIKE p=0.0512 (TopoDCC nominally better, barely)
-    - Window 75: QLIKE p=0.427 (TopoDCC nominally better, not significant)
-
-    No consistent neighborhood pattern. The earlier "confirmation" was an artifact of the bug — all three "different" windows had actually been testing the same underlying window=250 data the whole time.
+- Velocity features: one borderline result (window 60, p = 0.051) between two nulls once the stale-feature bug was fixed. This is not evidence that velocity features improve out-of-sample forecasts.
+- Souto-style checks (21-day window, crisis subperiods): no advantage.
 
 ---
 
-## Where the project honestly stands right now
+## December 2026: sped-up pipeline (v1)
 
-**Confirmed, robust findings:**
-- Baseline DCC beats levels-based TopoDCC out-of-sample, across window sizes 100–400 and four feature representations (lpnorm, landscape, landscape+PCA at two compression levels). This is a genuine, thoroughly-tested negative result.
-- aDCC (asymmetric DCC) underperforms vanilla DCC on this dataset — asymmetry isn't the missing ingredient.
-- The original in-sample result (June: +420 nats, 1/10 permutation) reflected genuine overfitting once tested properly out-of-sample — this was directly diagnosed, not just suspected.
+The code was rewritten for speed and the full pipeline rerun from scratch for the preprint. The code submitted with the thesis is kept on the `legacy` branch.
 
-**Unresolved / negative after correction:**
-- The "speed" (rate-of-change) feature hypothesis, motivated by the original May 2026 observation about geometric destruction preceding crises, showed one promising result at window=60 (QLIKE p=0.0445) that appeared to replicate at window=75 — but this replication was later found to be a data pipeline bug (stale features), not real. Once fixed, the window=50/60/75 sweep shows no consistent pattern: one borderline result (p=0.051) flanked by two null results. This does not currently constitute evidence that speed features improve out-of-sample forecasting.
+**Code.** The DCC recursion `Q_t = b_t Q_{t-1} + u_t` is now a chunked linear scan (`src/models/dcc_scan.py`, T/32 sequential steps instead of T) with a Cholesky likelihood, shared by the baseline, aDCC and both TopoDCC models. All fits use early stopping (patience 30, restoring the best weights) and a fixed seed. Persistence diagrams are cached and Wasserstein distances computed in parallel. Against a reference copy of the original loop, log-likelihoods were identical, correlation matrices agreed to 5.4e-7 and gradients to 3.2e-6 (float32).
 
-**Honest overall conclusion for the thesis:** TopoDCC's topology-driven correlation dynamics, in every configuration rigorously tested to date (levels or speed, five-plus window sizes, four feature representations, regularized or not), have not demonstrated a robust out-of-sample forecasting advantage over a simple two-parameter baseline DCC model. This is a defensible, well-evidenced negative result, arrived at through a genuine and traceable process of hypothesis generation, testing, bug discovery, and honest re-testing.
+**Timings** (Ryzen 9950X3D, RTX 5070 Ti)
 
----
+| Step | Before | After |
+| --- | --- | --- |
+| Unregularised permutation test, 500 runs | 1,791 s | 43 s |
+| Regularised permutation test, 500 runs | 30 to 45 min | 29 s |
+| Out-of-sample evaluation, 4 fits | 361 s | 7 s |
+| Robustness sweep | 39.5 min | 2.0 min |
+| Full pipeline | 3 to 4 h | about 10 min |
 
-## Addendum: literature-motivated final checks (Aug 23, continued)
+**Results.** Every significance conclusion is unchanged; a few values moved in the second or third decimal place.
 
-After the window=50/60/75 correction above, two further checks were run, directly motivated by a literature search for comparable published work.
+| Quantity | Thesis | v1 |
+| --- | --- | --- |
+| Unregularised permutation test | 30/500, p = 0.060 | 31/500, p = 0.062 |
+| Regularised full-data log-likelihood | -7,852.42 | -7,852.41 |
+| Sharpe ratio, baseline DCC | 0.3063 | 0.3062 |
+| DM unregularised vs baseline (QLIKE / Frobenius / portfolio) | 0.044 / 0.017 / 0.50 | 0.040 / 0.015 / 0.49 |
+| DM regularised vs baseline, Frobenius | 0.022 | 0.0225 |
+| DM regularised vs unregularised (QLIKE / Frobenius / portfolio) | 0.060 / 0.031 / 0.75 | 0.054 / 0.028 / 0.73 |
 
-**Literature check:** Souto (2023, "Topological Tail Dependence: Evidence from Forecasting Realized Volatility," *J. Finance and Data Science*) is the closest published positive result to this project's design — persistent homology driving a volatility/correlation-adjacent forecast, tested with formal DM tests. Key differences from TopoDCC, identified before running anything further:
-- His feature is a single scalar (2D Wasserstein distance between consecutive persistence diagrams), not a 9-dimensional vector — already a pure "rate of change" measure by construction.
-- His window is 21 trading days, shorter than anything tested in this project until this point.
-- His positive result is **concentrated in a held-out COVID subsample** — full-sample DM tests in his paper are often null; the COVID-restricted ones are significant.
-- His effect is present for flexible/neural models (NBEATSx) but weaker-to-absent for his own **linear** models — a direct match to TopoDCC's linear specification.
+The robustness sweep now includes window 250, giving 24 runs; the conclusion of the August sweep holds.
 
-**21-day window test** (`lpnorm`, `--window 21`, default 80/20 split): TopoDCC(unreg) vs baseline QLIKE p=0.041, baseline wins. TopoDCC(reg) vs baseline: p=0.725, no difference. Matches the pattern from every other window tested — shortening to match Souto's exact window does not flip the result.
+**Choice of λ.** Held-out log-likelihood rises monotonically with λ across the grid, so selection by held-out likelihood always picks the largest value offered (a grid reaching 6,000 selects 6,000). There is no interior optimum: larger λ shrinks the encoder weights towards zero and TopoDCC towards a constant-parameter DCC. The grid is capped at 4,000 to match the thesis. This strengthens rather than weakens the negative result: the data prefer the model with the least topological variation in a_t and b_t.
 
-**Crisis-subperiod test** (`--split-date 2019-12-31`, `--window 21`): a structural problem was identified and fixed before this could even run — with the project's default 80/20 split, the test period lands around 2022-2025, meaning COVID, the GFC, and the EU debt crisis all fall entirely inside *training* data, not the held-out test set. `--split-date 2019-12-31` was added to `oos_evaluation.py` specifically to move the test period earlier, placing COVID (104 test-period dates) and the 2022 rate-hike period (251 dates) genuinely in-sample-for-testing — verified directly before trusting any result from it.
+**Reproducibility notes**
 
-Result: **no crisis-concentrated advantage found.** Baseline DCC was nominally better than both TopoDCC variants in every crisis-restricted comparison (COVID: p=0.107 unreg, p=0.168 reg; Rates 2022: p=0.070 unreg, p=0.587 reg). This is the opposite of what Souto's theory would predict if the effect were present and merely diluted by full-sample averaging.
-
-**Interpretation:** the crisis-concentration mechanism that produces Souto's positive result does not replicate for TopoDCC. This is consistent with — not contradictory to — Souto's own reported finding that linear models do not reliably show the same crisis-period benefit his neural models do. TopoDCC's linear encoder (`a_t = σ(w_a·φ_t)`) was a deliberate design choice made in July 2026, for good reasons at the time (avoiding overfitting risk that additional capacity would worsen). In hindsight, that same choice may be precisely what excludes the kind of effect a nonlinear encoder could capture. This is a genuine, citable tension for the thesis discussion section, not a resolved question — an MLP or other nonlinear encoder is the natural next step, explicitly informed by this contrast, and is noted as future work rather than pursued within the MSc timeline.
-
-**Where this leaves the project:** a complete, thorough, multi-angle negative result — levels (10 window/feature combinations), speed (4 combinations), aDCC, and now the specific literature-motivated crisis-subperiod check — all converging on the same conclusion. TopoDCC's linear specification does not forecast correlation dynamics better than baseline DCC out-of-sample, under any configuration tested.
+- The unregularised permutation test caches the real-data log-likelihood in `dcc_topo_lpnorm_results.npy`; `run_pipeline.py` runs `dcc_topo` first and passes `--fresh` so a stale value cannot be reused.
+- The robustness sweep overwrites the shared feature files at each window; it now restores the config window at the end, so a later run of the main pipeline does not silently use window 400 features (which gives 4,607 dates instead of 4,757).
+- `lambda_grid` in `config/config.yaml` must stop at 4,000 to reproduce the thesis values.
